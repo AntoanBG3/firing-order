@@ -400,6 +400,7 @@ private:
     double rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
     double heat = 0.4, torqueLP = 0, peakTorque = 100;
     bool   ignition = false;
+    bool   firstFuel = false;
     double catchT = 0, starter = 0, fuelCut = 0, limitHold = 0;
     bool   limiting = false, overrun = false, cutSpark = false;
     bool   holdRpm = false;
@@ -423,7 +424,7 @@ private:
     Biquad cheeks;
 
     Biquad res[3];
-    double tick = 0; OnePole tickLp, knockHp, mechLp;
+    double tick = 0, ringing = 0; OnePole tickLp, knockHp, mechLp, ringLp1, ringLp2;
 
     double gEx = 1, gIn = 1, gMech = 1;
 
@@ -492,7 +493,7 @@ private:
         exDull = inDull = lpCoef(1200); exBright = lpCoef(3200); inBright = lpCoef(3500);
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
-        tickLp.set(5500); knockHp.set(700); mechLp.set(9000);
+        tickLp.set(5500); knockHp.set(700); mechLp.set(9000); ringLp1.set(1000); ringLp2.set(1000);
         kOpen = lpCoef(25); kClose = lpCoef(spec.shiftTime < 0.1 ? 18 : 11);
         bovLp.set(5200); bovHp.set(900); propLp.set(700); propHp.set(60); whLp.set(9000);
         roadLp.set(260); windLp.set(900); windHp.set(250); scrubLp.set(2600);
@@ -636,8 +637,12 @@ private:
         lastRpm = r;
         if (ignition && !holdRpm && r < spec.idle * 2.2 && thrLP < 0.03 && catchT <= 0 && !(gear > 0 && locked))
             idleTrim = clampd(idleTrim + clampd(err, -0.3, 0.4) * DT * (spec.diesel ? 0.35 : 0.014), 0.0005, spec.diesel ? 0.45 : 0.08);
+        // A cold diesel gets a rich shot of fuel until it first reaches idle.
+        if (starter > 0) firstFuel = spec.diesel;
+        if (firstFuel && r > spec.idle * 0.97) { firstFuel = false; idleTrim = std::max(idleTrim, 0.16); }
         if (spec.diesel) { thr = clampd(std::max(thrLP, clampd(idleTrim + 0.30 * err, 0, 0.5)), 0, 1); idleAir = 0; }
         else             { thr = clampd(thrLP, 0, 1); idleAir = clampd(idleTrim + 0.012 * err - 0.002 * rateLP, 0, 0.12); }
+        if (firstFuel) thr = std::max(thr, 0.7);
         idleSpark = r < spec.idle * 1.5 && thr < 0.05 ? clampd(1 + 2.5 * err, 0.45, 1.25) : 1;
         if (!ignition) thr = idleAir = 0;
 
@@ -884,6 +889,8 @@ private:
         // idle, full strength from about 70% of the redline at full load.
         rush = inCabin ? 1 : clampd(exFlow / rushRef, 0, 1);
         const double bright = exDull + (exBright - exDull) * rush;
+        // An open pipe end sends the lowest notes back in. The faster the gas, the more of them escape.
+        const double held = 0.12 * (1 - rush);
         for (auto& b : banks) {                                            // headers meet at the collector
             Pipe& p0 = b.pipes[0];
             double num = p0.Y * p0.outB, den = p0.Y;
@@ -918,8 +925,8 @@ private:
             } else {
                 for (auto& b : banks) {                                    // the tailpipe tip
                     Pipe& p = b.pipes[k];
-                    const double back = -b.tip.lp(p.outF) * 0.88;
-                    double rad = p.outF + back;
+                    const double low = b.tip.lp(p.outF), back = -low * 0.88;
+                    double rad = p.outF + back - held * low;
                     const double flow = std::fabs(p.outF - back);
                     b.n1.a = bright;
                     double nz = b.n1.lp(rng.bi()); nz -= b.n2.lp(nz);
@@ -1062,11 +1069,19 @@ private:
     void stepMechanical(double knock, double& mech) {
         const double k = knockHp.hp(knock) * 2.2e-4;
         clunk -= clunk * DT * 420;
-        // A diesel knocks almost as hard at idle as under load, so its block noise fades less at low revs.
-        const double low = spec.diesel ? std::max(1.0, 0.7 * spec.redline / std::max(rpm(), 0.6 * spec.idle)) : 1;
-        const double ex = (k + tickLp.lp(tick * (0.6 + rng.bi())) * 2.0) * low + clunk * (0.7 + 0.6 * rng.bi());
+        // A diesel knocks almost as hard at idle as under load, and the whole block rings with it.
+        double low = 1, knocks = k, ring = 0;
+        if (spec.diesel) {
+            const double top = 0.7 * spec.redline;
+            low = std::max(1.0, top / std::max(rpm(), 0.6 * spec.idle));
+            const double f = inCabin ? 0 : clampd((low - 1) / (top / spec.idle - 1), 0, 1);      // 1 at idle, 0 at high revs
+            knocks *= 1 + 3 * f;
+            ringing = std::max(ringing * (1 - DT / 0.014), std::fabs(k));
+            ring = ringLp2.lp(ringLp1.lp(rng.bi())) * ringing * 3 * f * (1 + 3 * f) * low;
+        }
+        const double ex = (knocks + tickLp.lp(tick * (0.6 + rng.bi())) * 2.0) * low + clunk * (0.7 + 0.6 * rng.bi());
         tick -= tick * DT * 2600;
-        double y = res[0].run(ex) * 1.2 + res[1].run(ex) + res[2].run(ex) * 0.8;
+        double y = ring + res[0].run(ex) * 1.2 + res[1].run(ex) + res[2].run(ex) * 0.8;
         mech = mechLp.lp(y) * gMech * spec.mechLevel;
         if (muteExtras) return;
 
