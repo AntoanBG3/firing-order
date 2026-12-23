@@ -4,7 +4,17 @@ Nineteen engines you can drive from your terminal. Every sound is simulated live
 
 ![The dashboard with the Exotic V10 at 8,400 rpm](media/screenshot.png)
 
-**[Watch the demo with sound](media/demo.mp4)** (68 seconds)
+**Demo** (78 seconds, starts muted, so turn the sound on):
+
+https://github.com/user-attachments/assets/74216b72-36c0-47c5-95ef-14dddc2c9f09
+
+## Download
+
+Get your system's file from the [latest release](https://github.com/Meenic/firing-order/releases/latest), unpack it, open a terminal in that folder and [drive](#drive).
+
+- **Windows:** 64-bit Intel or AMD. If Windows says it protected your PC, choose "More info", then "Run anyway".
+- **macOS:** 11 or later, Apple Silicon or Intel. The program isn't signed by Apple, so run `xattr -c firing-order` once before you start it.
+- **Linux:** x86-64, Ubuntu 22.04 or Debian 12 and newer. It needs ALSA (`libasound.so.2`), which most desktops already have.
 
 ## How it makes sound
 
@@ -29,7 +39,7 @@ So the V8 burble comes from its firing order, and the boxer rumble from headers 
 
 ## Build
 
-It is one source file. With CMake, on any system:
+You can also build it yourself from the one source file. With CMake, on any system:
 
 ```sh
 cmake -S . -B build
