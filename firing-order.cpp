@@ -232,6 +232,7 @@ struct EngineSpec {
     double friction = 1.0;
     double burnVar = 0.03;                       // how much each combustion differs
     double burnDur = 52;
+    bool   flap = false;                         // the sound comes from a loose flap, see flapSound()
 
     double headerDia = 0.042;
     std::vector<PipeSpec> exhaust;               // per bank, collector to tip
@@ -267,7 +268,7 @@ struct EngineSpec {
 // =============================================================================
 
 struct Telemetry {
-    double rpm = 0, throttle = 0, pedal = 0, brake = 0, clutch = 1, map = 1, boost = 0, kmh = 0, kw = 0, nm = 0, slip = 0;
+    double rpm = 0, throttle = 0, pedal = 0, brake = 0, clutch = 1, map = 1, boost = 0, kmh = 0, kw = 0, nm = 0, slip = 0, g = 0;
     int  gear = 0;
     bool running = false, limiter = false, shifting = false, clutchSlip = false, traction = false, launch = false;
     bool automatic = false, tcOn = true;
@@ -319,7 +320,7 @@ public:
         t.gear = shifting && swapped ? shiftTo : gear;
         t.running = ignition && rpm() > spec.idle * 0.5; t.limiter = limiting;
         t.shifting = shifting; t.clutchSlip = gear > 0 && !shifting && !locked && pedal > 0.03 && ignition;
-        t.slip = slip; t.traction = tcCut > 0.08; t.launch = launchHold; t.automatic = automatic; t.tcOn = tcOn;
+        t.slip = slip; t.g = accel / 9.81; t.traction = tcCut > 0.08; t.launch = launchHold; t.automatic = automatic; t.tcOn = tcOn;
         return t;
     }
     double rpm() const { return omega * 60 / (2 * PI); }
@@ -347,6 +348,7 @@ public:
 
         stepIntake(runnerFlow, in);
         stepExhaust(exL, exR);
+        if (spec.flap) exL = exR = flapSound();
         stepCrank(torque);
         stepMechanical(knock, mech);
         road = roadSound();
@@ -404,7 +406,7 @@ private:
     bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false;
     double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0;
     // car
-    double vel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
+    double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
     double phTurbo = 0, phBlower = 0, phGear = 0, phStart = 0, phProp = 0;
@@ -412,6 +414,11 @@ private:
     Biquad sq1, sq2;
     double sqEnv = 0, clunk = 0;
     double wob = 0;
+
+    // loose flap
+    double push = 0, gut = 0, tank = 1, flapX = -1, flapV = 0, flowWas = 0, leak = 0, grip = 1;
+    OnePole sway, soft, wet;
+    Biquad cheeks;
 
     Biquad res[3];
     double tick = 0; OnePole tickLp, knockHp, mechLp;
@@ -487,6 +494,7 @@ private:
         kOpen = lpCoef(25); kClose = lpCoef(spec.shiftTime < 0.1 ? 18 : 11);
         bovLp.set(5200); bovHp.set(900); propLp.set(700); propHp.set(60); whLp.set(9000);
         roadLp.set(260); windLp.set(900); windHp.set(250); scrubLp.set(2600);
+        sway.set(2.5); soft.set(2600); wet.set(3500); cheeks.bandpass(250, 1.1, SR);
         sq1.bandpass(815, 14, SR); sq2.bandpass(1240, 11, SR);
 
         const double perCycle = spec.kind == Kind::TwoStroke ? 2 : 1;
@@ -937,6 +945,29 @@ private:
         return clampd(b.popAmp * 1.25 * swell, -0.25, 0.60) * (1 + 0.5 * rng.bi());
     }
 
+    // ---- a loose flap ---------------------------------------------------------------------
+    // Gas pressure pushes the flap open, the pressure drops, the flap slaps shut, and again.
+    // Nothing times it: the pitch comes from its tension, which is never steady.
+    double flapSound() {
+        const double n = clampd(rpm() / spec.redline, 0, 1);
+        tank += DT * (thr > 0.05 ? (0.25 - tank) / 3.0 : (1 - tank) / 1.2);               // a long one runs out of pressure
+        if (leak > 0) leak -= DT; else if (thr < 0.05 && rng.uni() < DT * 0.35) leak = 0.05 + 0.15 * rng.uni();
+        const double to = std::sqrt(thr) * (1.3 + 1.7 * tank) * (spark ? 1 : 0.3) + (leak > 0 ? 1.25 : 0);
+        push += (to - push) * DT / (to > push ? 0.02 : 0.25);
+
+        const double tune = (50 + 45 * n) * (0.45 + 0.35 * std::min(push, 3.0)) * std::exp(30 * sway.lp(rng.bi()));      // Hz
+        const double w = 2 * PI * tune, open = 0.1 * std::tanh(25 * std::max(0.0, flapX)), flow = open * std::sqrt(gut);
+        gut = std::max(0.0, gut + DT * (90 * (push - gut) - 3500 * flow));
+        const bool shut = flapX < 0;
+        flapV += DT * (w * w * (gut - grip - flapX * (shut ? 4 : 1)) - w * (shut ? 1.6 : 0.25) * flapV);
+        flapX += DT * flapV;
+        if (!shut && flapX < 0) grip = 1 + 0.22 * rng.uni() * (rng.uni() < 0.12 * (1.6 - tank) ? 2 : 1);                  // sticks a little differently each time
+
+        const double jet = flow * (1 + 0.10 * wet.lp(rng.bi()));                           // the air is turbulent
+        const double y = soft.lp((jet - flowWas) * SR / 2000); flowWas = jet;
+        return y + 0.7 * cheeks.run(y);
+    }
+
     // ---- crankshaft, clutch, gearbox, car -----------------------------------------------
     double ratio(int g) const {
         if (g <= 0) return 0;
@@ -1003,10 +1034,12 @@ private:
         tyreF = m * 9.81 * spec.grip * std::sin(1.5 * std::atan(8.5 * slip));
         const double stop = brake * std::min(9.0, spec.grip * 10.5) * m;
         const double top = spec.vmax / 3.6, dragK = peakTorque * 0.85 * gTop / (top * top);
+        const double before = vel;
         wheel += DT / mw * (drive - tyreF - 0.35 * stop * clampd(wheel * 8, 0, 1));
         vel   += DT / m * (tyreF - 0.65 * stop * clampd(vel * 8, 0, 1) - 0.12 * m * clampd(vel * 4, 0, 1) - dragK * vel * vel);
         if (wheel < 0) wheel = 0;
         if (vel < 0) vel = 0;
+        accel += ((vel - before) / DT - accel) * DT * 12;                  // smoothed for the g-meter
     }
 
     // ---- valve train, block, starter, gears -----------------------------------------------
@@ -1026,7 +1059,7 @@ private:
         mech = mechLp.lp(y) * gMech * spec.mechLevel;
         if (muteExtras) return;
 
-        if (starter > 0) {                                                  // starter motor pinion whine
+        if (starter > 0 && !spec.flap) {                                    // starter motor pinion whine
             phStart += omega * 11.5 * DT; if (phStart > 2 * PI) phStart -= 2 * PI;
             const double s = std::sin(phStart * 1.0) + 0.6 * std::sin(phStart * 2 + 0.4) + 0.35 * std::sin(phStart * 5) + 0.25 * rng.bi();
             mech += s * 0.05 * clampd(omega / 20, 0, 1);
@@ -1340,6 +1373,18 @@ static std::vector<EngineSpec> makeEngines() {
         s.pedalTime = 0.8;
     });
 
+    add("Fart Engine", "100 cc natural gas single, one loose valve, no muffler", [](EngineSpec& s) {
+        s.kind = Kind::TwoStroke;
+        s.cyl = layout({0}, {0}, {0.05});
+        s.litres = 0.10; s.compression = 7; s.idle = 1500; s.redline = 8000; s.inertia = 0.006; s.friction = 1.5;
+        s.breath = 1.6; s.evo = 86; s.ivo = 116; s.burnVar = 0.25; s.burnDur = 60; s.flap = true;
+        s.headerDia = 0.040;
+        s.exhaust = {{0.10, 0.034, 2600, 0.90}, {0.05, 0.045, 2600, 0.90}};
+        s.crackle = 0.4;
+        s.runnerLen = 0.12; s.plenum = 0.6; s.ductLen = 0.25; s.inLevel = 0; s.mechLevel = 0;
+        s.mass = 80; s.vmax = 40; s.gears = 3; s.spread = 3.4; s.shiftTime = 0.15; s.grip = 0.70; s.squeal = 0; s.pedalTime = 0.10;
+    });
+
     return list;
 }
 
@@ -1459,6 +1504,14 @@ public:
                 default: gas = 0;                             if (tp > 5) { phase = 0; tp = 0; } break;
             }
             e.setThrottle(gas); e.setBrake(0);
+            return;
+        }
+        if (s.flap) {                                                            // gas, seconds
+            static const double act[][2] = {{0, 1.6}, {0.7, 0.25}, {0, 1.1}, {1, 1.3}, {0, 1.4}, {0.45, 0.6}, {0, 0.35}, {0.5, 0.12}, {0, 0.16},
+                                            {0.5, 0.12}, {0, 0.16}, {0.6, 0.2}, {0, 1.6}, {1, 3.6}, {0, 1.0}, {0.4, 0.9}, {0, 1.5}};
+            const int steps = static_cast<int>(sizeof act / sizeof act[0]);
+            if (tp > act[phase % steps][1]) next();
+            e.setThrottle(act[phase % steps][0]); e.setBrake(0);
             return;
         }
         const bool canShift = !tm.shifting && tp > 0.35;
@@ -1833,6 +1886,17 @@ static std::string bar(double x, int width, double redFrom = 2) {
     return s + "\x1b[0m";
 }
 
+// Fills from the middle: right when speeding up, left when braking. Full scale is 1.6 g.
+static std::string gMeter(double g, int width) {
+    const int mid = width / 2, n = static_cast<int>(std::lround(clampd(g / 1.6, -1, 1) * mid));
+    std::string s;
+    for (int i = 0; i < width; ++i) {
+        s += i >= mid && i < mid + n ? "\x1b[48;5;78m" : (i < mid && i >= mid + n ? "\x1b[48;5;214m" : "\x1b[48;5;236m");
+        s += i == mid ? "\u258F" : " ";
+    }
+    return s + "\x1b[0m";
+}
+
 // =============================================================================
 //  11. THE INTERACTIVE PROGRAM
 // =============================================================================
@@ -1961,7 +2025,6 @@ static int runInteractive() {
         std::string o = "\x1b[H"; char line[320];
         auto put = [&](const std::string& x) { o += x + "\x1b[K\r\n"; };
         put("\x1b[1m  FIRING ORDER\x1b[0m\x1b[38;5;245m   simulated live, no samples\x1b[0m");
-        put("");
         const int rows = (static_cast<int>(specs.size()) + 1) / 2;
         for (int r = 0; r < rows; ++r) {
             std::string x = "  ";
@@ -1974,12 +2037,13 @@ static int runInteractive() {
         }
         put("");
         put("  \x1b[38;5;245m" + s.blurb + "\x1b[0m");
-        put("");
         const double scale = s.redline * 1.08;
         const bool shiftNow = t.gear > 0 && t.gear < s.gears && t.rpm > s.redline * 0.93;
         std::snprintf(line, sizeof line, "  \x1b[1m%6.0f\x1b[0m rpm  ", t.rpm);
         put(line + bar(t.rpm / scale, 54, 1 / 1.08 - 0.03) +
             (t.limiter ? " \x1b[1;38;5;196mLIMIT\x1b[0m" : shiftNow ? " \x1b[1;38;5;78m\u25B2 SHIFT\x1b[0m" : ""));
+        std::snprintf(line, sizeof line, "  %+6.2f g    ", std::fabs(t.g) < 0.005 ? 0.0 : t.g);
+        put(line + gMeter(t.g, 54));
         put("  gas   " + bar(t.throttle, 26) + "   brake " + bar(t.brake, 12) + "   clutch " + bar(1 - t.clutch, 8));
         std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
         std::snprintf(line, sizeof line, "  gear \x1b[1m%-4s\x1b[0m  %3.0f km/h   %4.0f kW   %5.0f Nm   manifold %4.2f bar", g.c_str(), t.kmh, t.kw, t.nm, t.map * 1.013);
@@ -2081,6 +2145,6 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "--test") return selfTest(specs);
-    if (cmd == "--version") { std::puts("firing-order 1.0.0"); return 0; }
+    if (cmd == "--version") { std::puts("firing-order 1.1.0"); return 0; }
     return usage(cmd == "--help" || cmd == "-h" ? 0 : 1);
 }

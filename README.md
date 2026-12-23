@@ -1,6 +1,6 @@
 # Firing Order
 
-Eighteen engines you can drive from your terminal. Every sound is simulated live in C++, with no audio samples and no third-party libraries.
+Nineteen engines you can drive from your terminal. Every sound is simulated live in C++, with no audio samples and no third-party libraries.
 
 ![The dashboard with the Exotic V10 at 8,400 rpm](media/screenshot.png)
 
@@ -24,7 +24,7 @@ So the V8 burble comes from its firing order, and the boxer rumble from headers 
 |---|---|
 | **V engines** | Muscle V8, Supercharged V8, Flat-plane V8, Exotic V10, Grand Tourer V12, Grand Prix V10 |
 | **Sixes, fives and fours** | Air-cooled Flat-six, Turbo Straight-six, Rally Five-cylinder, Hot Hatch Four, Boxer Four Turbo |
-| **Bikes and oddballs** | Twin-rotor Rotary, Cruiser V-twin, Superbike Four, Two-stroke Dirt Bike |
+| **Bikes and oddballs** | Twin-rotor Rotary, Cruiser V-twin, Superbike Four, Two-stroke Dirt Bike, Fart Engine |
 | **Heavy and airborne** | Semi-truck Diesel, Radial Aircraft, Fighter-plane V12 |
 
 ## Build
@@ -66,6 +66,8 @@ In the program's folder, run `./firing-order` (just `firing-order` in the Window
 | `E` | Ignition | `+` `-` / `Q` | Volume / quit |
 
 **Launch control:** in first gear, hold the brake and the gas together, then let go of the brake. Most of the cars and bikes have it.
+
+**The g-meter** fills to the right when the car speeds up and to the left when it brakes.
 
 **On Linux and macOS**, use a terminal that reports key releases, such as kitty, Ghostty, WezTerm or foot. Others work, but the pedals are less precise and you can't hold two at once.
 
