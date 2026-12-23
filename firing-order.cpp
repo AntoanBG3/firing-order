@@ -326,6 +326,7 @@ public:
     double rpm() const { return omega * 60 / (2 * PI); }
 
     double road = 0;             // tyres and wind, a fifth microphone signal written by step()
+    bool   inCabin = false;      // set by the microphone: inside a car the hiss stays steady at any load
 
     // One simulation step. Fills the exhaust (stereo), intake and mechanical signals.
     void step(double& exL, double& exR, double& in, double& mech) {
@@ -396,6 +397,7 @@ private:
     double pedal = 0, thr = 0, thrLP = 0, idleTrim = 0.02, idleAir = 0, idleSpark = 1, rateLP = 0, lastRpm = 0, brake = 0;
     double gasTarget = 0, brakeTarget = 0, clutchTarget = 0, clutchPedal = 0, want = 0, alpha = 0, lastOmega = 0;
     double pPlenum = PATM, boost = 0, turbo = 0, exFlow = 0, exFlowRef = 1, throttleFlow = 0;
+    double rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
     double heat = 0.4, torqueLP = 0, peakTorque = 100;
     bool   ignition = false;
     double catchT = 0, starter = 0, fuelCut = 0, limitHold = 0;
@@ -480,14 +482,14 @@ private:
             }
             const double rTip = spec.exhaust.back().dia / 2;
             bk.tip.set(clampd(0.18 * cEx / rTip, 800, 9000));
-            bk.n1.set(3200); bk.n2.set(260); bk.air.set(spec.airHz);
+            bk.n2.set(260); bk.air.set(spec.airHz);
             const double pan = nb == 1 ? 0 : (2.0 * b / (nb - 1) - 1) * 0.55;
             bk.panL = std::cos((pan + 1) * PI / 4); bk.panR = std::sin((pan + 1) * PI / 4);
         }
 
         duct.init(spec.ductLen, Athr * 1.7, cIn, rhoIn, 7000, 0.97, 0);
         ductTip.set(clampd(0.18 * cIn / std::sqrt(Athr * 1.7 / PI), 500, 6000));
-        inNoise.set(3500);
+        exDull = inDull = lpCoef(1200); exBright = lpCoef(3200); inBright = lpCoef(3500);
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
         tickLp.set(5500); knockHp.set(700); mechLp.set(9000);
@@ -501,6 +503,7 @@ private:
         const double shown = spec.litres * (spec.kind == Kind::Rotary ? 2 : 1);
         peakTorque = 95 * shown * perCycle * (1 + 0.8 * spec.boostBar);
         exFlowRef = shown * 1e-3 * perCycle * 1.1 * spec.redline / 120 * 0.42;
+        rushRef = exFlowRef / 0.42 * 0.7 * (1 + spec.boostBar);
         gTop = spec.redline * 2 * PI / 60 / (spec.vmax / 3.6);
     }
 
@@ -758,7 +761,7 @@ private:
         const double Pp = PATM + 2 * h.pipe.outB + h.pipe.Z * (h.Ulast - c.Ux);
         const double md = valveFlow(c.P, c.T, c.V, Pp, 850, h.pipe.Z, A, Up);
         moveMass(c, md, 850, 0);
-        Up *= (1 + 0.04 * spec.exNoise * rng.bi());               // turbulent jet at the valve
+        Up *= (1 + 0.04 * rush * spec.exNoise * rng.bi());        // turbulent jet at the valve
         c.Ux = Up; h.U += Up;
         exFlow += std::max(0.0, md) * DT * 6;
     }
@@ -866,7 +869,8 @@ private:
         pPlenum = clampd(pPlenum, 0.12 * PATM, 6 * PATM);
         throttleFlow += 0.02 * (-md - throttleFlow);
 
-        const double hiss = inNoise.lp(rng.bi()) * std::fabs(Ud) * duct.Z * 0.05;
+        inNoise.a = inDull + (inBright - inDull) * rush;
+        const double hiss = inNoise.lp(rng.bi()) * std::fabs(Ud) * duct.Z * 0.05 * rush;
         const double back = -ductTip.lp(duct.outF) * 0.96;
         in = duct.outF + back + hiss;
         duct.send(duct.outB + duct.Z * Ud, back);
@@ -876,6 +880,10 @@ private:
     void stepExhaust(double& exL, double& exR) {
         exL = exR = 0;
         exFlow -= exFlow * DT * 6;
+        // Turbulence grows faster than the flow and gets brighter with it: near silent and dull at
+        // idle, full strength from about 70% of the redline at full load.
+        rush = inCabin ? 1 : clampd(exFlow / rushRef, 0, 1);
+        const double bright = exDull + (exBright - exDull) * rush;
         for (auto& b : banks) {                                            // headers meet at the collector
             Pipe& p0 = b.pipes[0];
             double num = p0.Y * p0.outB, den = p0.Y;
@@ -913,8 +921,9 @@ private:
                     const double back = -b.tip.lp(p.outF) * 0.88;
                     double rad = p.outF + back;
                     const double flow = std::fabs(p.outF - back);
+                    b.n1.a = bright;
                     double nz = b.n1.lp(rng.bi()); nz -= b.n2.lp(nz);
-                    rad += nz * flow * 0.022 * spec.exNoise;
+                    rad += nz * flow * 0.022 * rush * spec.exNoise;
                     p.send(b.fIn, back);
                     rad = b.air.lp(rad);
                     exL += rad * b.panL; exR += rad * b.panR;
@@ -1053,7 +1062,9 @@ private:
     void stepMechanical(double knock, double& mech) {
         const double k = knockHp.hp(knock) * 2.2e-4;
         clunk -= clunk * DT * 420;
-        const double ex = k + tickLp.lp(tick * (0.6 + rng.bi())) * 2.0 + clunk * (0.7 + 0.6 * rng.bi());
+        // A diesel knocks almost as hard at idle as under load, so its block noise fades less at low revs.
+        const double low = spec.diesel ? std::max(1.0, 0.7 * spec.redline / std::max(rpm(), 0.6 * spec.idle)) : 1;
+        const double ex = (k + tickLp.lp(tick * (0.6 + rng.bi())) * 2.0) * low + clunk * (0.7 + 0.6 * rng.bi());
         tick -= tick * DT * 2600;
         double y = res[0].run(ex) * 1.2 + res[1].run(ex) + res[2].run(ex) * 0.8;
         mech = mechLp.lp(y) * gMech * spec.mechLevel;
@@ -1422,6 +1433,7 @@ public:
     void render(Engine& e, float* out, int frames, double fade0 = 1, double fade1 = 1) {
         const int m = mic.load();
         const double vol = volume.load();
+        e.inCabin = m == static_cast<int>(Mic::Cabin);
         for (int n = 0; n < frames; ++n) {
             for (int k = 0; k < 2; ++k) {
                 double a, b, c, d; e.step(a, b, c, d);
