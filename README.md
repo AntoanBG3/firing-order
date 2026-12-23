@@ -69,7 +69,7 @@ In the program's folder, run `./firing-order` (just `firing-order` in the Window
 
 **The g-meter** fills to the right when the car speeds up and to the left when it brakes.
 
-**On Linux and macOS**, use a terminal that reports key releases, such as kitty, Ghostty, WezTerm or foot. Others work, but the pedals are less precise and you can't hold two at once.
+**On Linux and macOS**, use a terminal that reports key releases, such as kitty, Ghostty or foot. WezTerm can too, once you set [`config.enable_kitty_keyboard = true`](https://wezterm.org/config/lua/config/enable_kitty_keyboard.html). Others work, but the pedals are less precise and you can't hold two at once, so there is no launch control.
 
 ## Write sound files
 
