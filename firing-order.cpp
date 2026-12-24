@@ -460,7 +460,7 @@ private:
             Cylinder& c = cyls[i];
             c.s = spec.cyl[i];
             c.trim = 1 + 0.012 * rng.bi();
-            c.V = volume(0); c.m = PATM * c.V / (RGAS * 400);
+            c.V = volume((cycle - c.s.fireDeg) * norm); c.m = PATM * c.V / (RGAS * 400);   // where the first step finds it
             const double Sr = 0.28 * pistonA * spec.breath;
             c.runner.init(spec.runnerLen * (1 + 0.008 * rng.bi()), Sr, cIn, rhoIn, 6500, 1.0, 0);   // no broadband loss: it would act as an air leak
             int h = c.s.header;
